@@ -32,6 +32,17 @@ pgvector:
   # timeout (~127s on Linux), which a packet-dropping DB host would turn into
   # a stalled lifespan startup and a container restart loop.
   connect_timeout_seconds: 5
+  # Postgres cancels any single statement that runs longer than this on the
+  # request path (retrieval, the chat_interactions write).
+  statement_timeout_milliseconds: 5000
+  # /ready must answer inside the load balancer's health-check timeout
+  # (5s, infra/alb.tf), or the ALB cuts it off and its 503 -- the one that
+  # says why -- never arrives. These limits are per connect and per
+  # statement, so the worst case is 2s + 2 statements x 0.8s = 3.6s.
+  # 2s is libpq's minimum connect timeout; lower values are read as 2.
+  # tests/unit/test_readiness.py fails if this stops fitting under the ALB.
+  probe_connect_timeout_seconds: 2
+  probe_statement_timeout_milliseconds: 800
 
 generator:
   provider: openai

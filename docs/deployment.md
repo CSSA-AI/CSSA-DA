@@ -148,6 +148,19 @@ curl -s "$URL/ready" | jq .
 `status` 要是 `ready`。负载均衡器的健康检查看的就是这个接口,所以它不绿,流量根本不会
 进来。
 
+再看一眼它花了多久:
+
+```bash
+for i in 1 2 3; do curl -s -o /dev/null -w '%{time_total}s\n' "$URL/ready"; done
+```
+
+应该远低于 1 秒。`/ready` 里每条查询只有 **0.8 秒**上限(`rag-config.yaml` 的
+`probe_statement_timeout_milliseconds`),这样整个探针才装得进负载均衡器的 5 秒;其中
+`COUNT(*)` 那条会随 `knowledge_base` 行数线性变慢(`embedding_model` 上没有索引)。0.8 秒
+是估算出来的余量,**没有在 RDS 上量过**。如果这里已经要半秒以上,或者语料行数大涨之后(比如
+正文切块)变慢了,先给 `(embedding_model, embedding_revision)` 加索引,而不是调大那个上限 ——
+调大会让探针装不进 5 秒,`tests/unit/test_readiness.py` 也会拦下来。
+
 ---
 
 ## 写迁移时的硬规则

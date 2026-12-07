@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from app.services import system_status
+from app.services import readiness, system_status
 from app.services.rag.model_registry import ModelRegistryStatus
 
 
@@ -54,7 +54,7 @@ def test_pipeline_metadata_reports_latest_run(monkeypatch):
     monkeypatch.setattr(
         system_status.psycopg2,
         "connect",
-        lambda database_url: FakeConnection(cursor),
+        lambda database_url, **kwargs: FakeConnection(cursor),
     )
 
     status = system_status.get_pipeline_metadata_status(
@@ -73,7 +73,7 @@ def test_pipeline_metadata_handles_missing_table(monkeypatch):
     monkeypatch.setattr(
         system_status.psycopg2,
         "connect",
-        lambda database_url: FakeConnection(cursor),
+        lambda database_url, **kwargs: FakeConnection(cursor),
     )
 
     status = system_status.get_pipeline_metadata_status(
@@ -82,6 +82,24 @@ def test_pipeline_metadata_handles_missing_table(monkeypatch):
 
     assert status.latest_run is None
     assert status.reason == "pipeline_runs table does not exist"
+
+
+def test_pipeline_metadata_passes_probe_timeouts_to_postgres(monkeypatch):
+    cursor = FakeCursor([(None,)])
+    connect_arguments = {}
+
+    def connect(database_url, **kwargs):
+        connect_arguments.update(kwargs)
+        return FakeConnection(cursor)
+
+    monkeypatch.setattr(system_status.psycopg2, "connect", connect)
+
+    system_status.get_pipeline_metadata_status("postgresql://test")
+
+    # /status is a health endpoint too, so it shares the probe's budget.
+    assert connect_arguments == readiness.probe_connection_kwargs(
+        "postgresql://test"
+    )
 
 
 def test_system_status_keeps_rag_readiness_separate_from_pipeline(
