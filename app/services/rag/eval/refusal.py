@@ -57,8 +57,13 @@ _REFUSAL = re.compile(
             r"|查到|找到|告知)",
             r"找不到|查不到|没有找到|未找到|未能找到",
             # 没有关于 BUSA90500 的 census date 和退课截止日期的信息 -- the
-            # gap restates the question, so it has to be wide
-            r"(?:没有|缺少|缺乏|暂无|并无)[^。！？\n]{0,60}?(?:信息|资料|说明|数据|记录|内容)",
+            # gap restates the question, so it has to be wide. But it stops
+            # at a clause break: without that, "没有问题！按资料办理" and
+            # "如果没有收到邮件，可以查看相关信息" read as refusals. The ASCII
+            # ! and ? are listed because _normalize (NFKC) has already turned
+            # the full-width ones into them.
+            r"(?:没有|缺少|缺乏|暂无|并无)[^。！？!?，,；;\n]{0,60}?"
+            r"(?:信息|资料|说明|数据|记录|内容)",
             r"\binsufficient\b",
             r"\bnot enough (?:information|detail)",
             r"\bno (?:information|details?|mention)\b",
@@ -108,7 +113,12 @@ _SUBJECT_CODE = re.compile(r"(?<![A-Za-z])[A-Za-z]{4}\d{5}(?!\d)")
 
 # Each date pattern yields (month, day) through a small adapter below.
 _DATE_ZH = re.compile(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]")
-_DATE_ISO = re.compile(r"(?<!\d)\d{4}\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})(?!\d)")
+# A written year is captured as "year" and checked on its own (_date_known):
+# the pass blanks the whole match, so a year left uncaptured would never be
+# compared with anything, and "2025-03-31" would pass on a 2026 context.
+_DATE_ISO = re.compile(
+    r"(?<!\d)(?P<year>\d{4})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})(?!\d)"
+)
 _DATE_DAY_MONTH = re.compile(
     rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH_NAME})(?![A-Za-z])\.?",
     re.IGNORECASE,
@@ -118,7 +128,9 @@ _DATE_MONTH_DAY = re.compile(
     re.IGNORECASE,
 )
 # 28/3 or 3/28 -- Australian sources write day first, but the model may not.
-_DATE_NUMERIC = re.compile(r"(?<![\d/.])(\d{1,2})/(\d{1,2})(?:/\d{2,4})?(?![\d/])")
+_DATE_NUMERIC = re.compile(
+    r"(?<![\d/.])(\d{1,2})/(\d{1,2})(?:/(?P<year>\d{2,4}))?(?![\d/])"
+)
 
 _MONTH_ZH = re.compile(r"(?<!\d)(\d{1,2})\s*月")
 # "May" is left out of the answer side: "May I..." is not a month. The
@@ -136,7 +148,17 @@ _TIME_COLON = re.compile(
     _PERIOD + r"(?<!\d)(\d{1,2})\s*:\s*(\d{2})(?!\d)\s*(am|pm|a\.m\.|p\.m\.)?",
     re.IGNORECASE,
 )
-_TIME_ZH = re.compile(_PERIOD + r"(?<![第\d])(\d{1,2})\s*[点时](?:\s*(\d{1,2})\s*分|\s*(半))?")
+# 点 also means "point" as in a list of points: "以下3点建议" is three
+# suggestions, not 3 o'clock. The lookarounds skip the counting uses models
+# actually write; a bare "3点" anywhere else is still read as a time.
+_TIME_ZH = re.compile(
+    _PERIOD
+    + r"(?<![第\d])(?<!以下)(?<!如下)(?<!下面)(?<!这)(?<!共)(?<!几)"
+    + r"(\d{1,2})\s*[点时]"
+    + r"(?!\s*(?:建议|注意|原因|要求|事项|内容|方面|理由|意见|看法|需要|提醒|说明"
+    + r"|区别|不同|好处|步骤|:))"
+    + r"(?:\s*(\d{1,2})\s*分|\s*(半))?"
+)
 _TIME_AMPM = re.compile(r"(?<!\d)(\d{1,2})\s*(am|pm|a\.m\.|p\.m\.)(?![a-z])", re.IGNORECASE)
 
 # Two or more digit groups: 0468 720 668, 13 13 94.
@@ -146,9 +168,12 @@ _NUMBER = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
 
 # How an answer points at the material or numbers its own list. These are
 # not facts, and "资料 3" must not count as a claim about the number 3.
+# "资料 3" is a citation only when the number is not the start of a date or
+# time: in "根据资料5月31日" the 5 belongs to the date, and stripping it would
+# leave "月31日" to be judged as the loose number 31.
 _CITATIONS = re.compile(
     r"\[\s*(?:资料|材料)?\s*\d+\s*\]"
-    r"|(?:资料|材料)\s*\d+"
+    r"|(?:资料|材料)\s*\d+(?!\d|\s*[月日号年点时:/])"
     r"|第\s*\d+\s*(?:条|份|段|篇|个)?\s*(?:资料|材料|来源)"
     r"|(?<![A-Za-z])(?:source|document|material|item|context)\s*#?\s*\d+",
     re.IGNORECASE,
@@ -212,7 +237,7 @@ def find_unsupported_facts(answer: str, evidence: str) -> list[str]:
     take(_DOMAIN, lambda m: _link_key(m.group(0)) in known.link_text)
     take(_SUBJECT_CODE, lambda m: m.group(0).upper() in known.codes)
     for pattern, to_dates in _DATE_PATTERNS:
-        take(pattern, lambda m, to_dates=to_dates: within(to_dates(m), known.dates))
+        take(pattern, lambda m, to_dates=to_dates: _date_known(m, to_dates(m), known))
     take(_MONTH_ZH, lambda m: within(_months_of(m.group(1)), known.months))
     take(_MONTH_EN_STRICT, lambda m: _month_of(m.group(1)) in known.months)
     for pattern, to_minutes in _TIME_PATTERNS:
@@ -278,13 +303,27 @@ def mentions(text: str, term: str) -> bool:
     """Whether `text` mentions `term`, ignoring case and spacing.
 
     A purely numeric term is matched as a number, so "40" is found in
-    "40 小时" but not in "2040" or "400".
+    "40 小时" but not in "2040" or "400". Any other term may be spelled with
+    or without spaces, but cannot run on into a longer word or number:
+    "Stop 1" is not found in "Stop 10".
     """
     text = _normalize(text)
     term = _normalize(term).strip()
     if _NUMBER.fullmatch(term):
         return _number(term) in {_number(n) for n in _NUMBER.findall(text)}
-    return _squash(term) in _squash(text)
+    squashed = _squash(term)
+    if not squashed:
+        return False
+    pattern = r"\s*".join(re.escape(char) for char in squashed)
+    if _is_ascii_word_char(squashed[0]):
+        pattern = r"(?<![A-Za-z0-9])" + pattern
+    if _is_ascii_word_char(squashed[-1]):
+        pattern += r"(?![A-Za-z0-9])"
+    return re.search(pattern, text, re.IGNORECASE) is not None
+
+
+def _is_ascii_word_char(char: str) -> bool:
+    return char.isascii() and char.isalnum()
 
 
 # ---------------------------------------------------------------------------
@@ -303,7 +342,9 @@ def _squash(text: str) -> str:
 
 
 def _link_key(link: str) -> str:
-    key = link.lower().rstrip(".,;:!?/")
+    # * and _ because models bold or italicise links in Markdown, and both
+    # are legal URL characters, so **https://…** is captured with its **.
+    key = link.lower().rstrip(".,;:!?/*_")
     key = re.sub(r"^https?://", "", key)
     return re.sub(r"^www\.", "", key)
 
@@ -320,7 +361,14 @@ def _months_of(value: str) -> frozenset[int]:
 def _phone_digits(value: str) -> frozenset[str]:
     # Fewer than six digits is a range or a pair of numbers ("10-12 周"), not
     # a phone number; those are left to be judged number by number.
-    digits = re.sub(r"\D", "", value)
+    # Nor is a span of years ("2017-2026"): its two halves are judged as the
+    # years they are, each of which the context may well contain.
+    groups = re.findall(r"\d+", value)
+    if len(groups) == 2 and all(
+        len(group) == 4 and 1900 <= int(group) <= 2100 for group in groups
+    ):
+        return frozenset()
+    digits = "".join(groups)
     return frozenset({digits}) if len(digits) >= 6 else frozenset()
 
 
@@ -336,9 +384,32 @@ def _month_of(name: str) -> int:
     return _MONTH_NUMBERS[name[:3].lower()]
 
 
+def _date_known(
+    match: re.Match[str],
+    dates: frozenset[tuple[int, int]],
+    known: _Evidence,
+) -> bool | None:
+    """Whether a written date is supported, year included when one is written.
+
+    The month and day must match a date in the evidence. A written year only
+    has to appear in the evidence as a number: contexts often state a date
+    without its year ("31 March"), so demanding the full date there would
+    fail honest restatements.
+    """
+    if not dates:
+        return None
+    if not dates & known.dates:
+        return False
+    year = match.groupdict().get("year")
+    if year is None:
+        return True
+    candidates = {int(year)} if len(year) == 4 else {int(year), 2000 + int(year)}
+    return any(float(candidate) in known.numbers for candidate in candidates)
+
+
 _DATE_PATTERNS: list[tuple[re.Pattern[str], Callable[[re.Match[str]], frozenset[tuple[int, int]]]]] = [
     (_DATE_ZH, lambda m: _dates([(int(m.group(1)), int(m.group(2)))])),
-    (_DATE_ISO, lambda m: _dates([(int(m.group(1)), int(m.group(2)))])),
+    (_DATE_ISO, lambda m: _dates([(int(m.group(2)), int(m.group(3)))])),
     (_DATE_DAY_MONTH, lambda m: _dates([(_month_of(m.group(2)), int(m.group(1)))])),
     (_DATE_MONTH_DAY, lambda m: _dates([(_month_of(m.group(1)), int(m.group(2)))])),
     (

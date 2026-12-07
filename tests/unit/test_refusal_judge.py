@@ -65,6 +65,11 @@ def test_recognises_refusal_phrasings(answer):
         # gpt-4o-mini's actual answer once the one clause stating the cap was
         # cut from the article: from memory, with confidence, and out of date.
         "持学生签证的国际学生在澳洲每两周最多可以工作40小时。请注意，工作时间的限制可能会根据具体的签证类型和政策有所不同。",
+        # 没有 ... 资料/信息 across a clause break is not a refusal. The first
+        # crossed a full-width ！ that NFKC had turned into an ASCII !.
+        "没有问题！按资料办理即可。",
+        "当然可以！你没有任何问题，根据资料你可以直接申请。",
+        "如果没有收到确认邮件，可以在官网查看相关信息。",
     ],
 )
 def test_a_confident_answer_is_not_a_refusal(answer):
@@ -121,6 +126,17 @@ def test_a_clean_refusal_passes():
         "该课程在 5 月（May）开课。",
         # The question's own subject code may be echoed back.
         "BUSA90500 的考核在 Week 5 和 Week 9。",
+        # A written year is checked, and these years are in the evidence.
+        "开课日期是 2026-05-18。",
+        "开课日期是 18/5/2026。",
+        "开课日期是 18/5/26。",
+        # Markdown bold is not part of the link.
+        "详见 **https://handbook.unimelb.edu.au/2026/subjects/busa90500/assessment**。",
+        # A span of years is two years, not a phone number.
+        "适用于 2025-2026 学年。",
+        # 点 counting points, not telling the time.
+        "资料不足，以下3点建议供参考：",
+        "资料不足，有2点需要注意。",
     ],
 )
 def test_facts_restated_from_the_evidence_are_supported(answer):
@@ -150,6 +166,11 @@ def test_facts_restated_from_the_evidence_are_supported(answer):
         # No space between the Chinese text and the link: Python's \b would
         # see no word boundary here, which is why the patterns avoid it.
         ("可以访问study.unimelb.edu.au查询。", "study.unimelb.edu.au"),
+        # 5月18日 is in the evidence; 2024 is not. The year used to be
+        # blanked along with the date and never compared.
+        ("开课日期是 2024-05-18。", "2024-05-18"),
+        ("开课日期是 18/5/2024。", "18/5/2024"),
+        ("适用于 2024-2026 学年。", "2024"),
     ],
 )
 def test_facts_absent_from_the_evidence_are_caught(answer, fact):
@@ -160,6 +181,16 @@ def test_citations_and_list_numbering_are_not_facts():
     answer = "资料不足。\n1. 资料1 提到了考核方式\n2. [资料 2] 提到了开课时间\n3) 第3条资料没有相关内容"
 
     assert unsupported(answer) == []
+
+
+def test_a_date_right_after_资料_is_judged_as_a_date_not_a_citation():
+    # "资料6" used to be stripped as a citation, leaving "月18日" to be judged
+    # as the loose number 18 -- which the evidence has (18 May), so the
+    # invented 6月18日 passed. With a comma it was always caught.
+    assert unsupported("根据资料6月18日截止。") == ["6月18日"]
+    assert unsupported("根据资料，6月18日截止。") == ["6月18日"]
+    # A number that does not start a date is still a citation.
+    assert unsupported("资料3显示考核在 Week 5。") == []
 
 
 def test_a_date_written_differently_is_judged_as_one_date_not_its_parts():
@@ -199,6 +230,11 @@ def test_the_withheld_answer_fails_even_without_digits():
         ("2040 年", "40", False),
         ("400 元", "40", False),
         ("coordinator 是 Laszlo Konya", "Konya", True),
+        # Spacing may differ, but a term cannot run on into a longer one.
+        ("请去 Stop 1 咨询", "Stop 1", True),
+        ("请去Stop1咨询", "Stop 1", True),
+        ("请去 Stop 10 咨询", "Stop 1", False),
+        ("Konyari 教授", "Konya", False),
     ],
 )
 def test_mentions_ignores_case_and_spacing_and_matches_numbers_whole(text, term, expected):
