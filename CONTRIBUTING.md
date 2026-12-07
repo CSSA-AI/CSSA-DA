@@ -269,6 +269,12 @@ mean the model never hallucinates, only that this configuration did not
 obviously break the behaviour. The reasoning, and how to add a case, are in
 [refusal-contract.md](docs/design/implemented/refusal-contract.md).
 
+**It guards one direction only.** Every case rewards refusing, so a prompt
+that refuses everything also passes 20/20. Until the answerable cases of
+ROADMAP_rag.md item 3.2 are in the suite, a change that makes the prompt
+more cautious also needs a check, by hand and stated in the pull request,
+that questions whose answer *is* in the material still get answered.
+
 ---
 
 ## Database migrations
