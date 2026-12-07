@@ -321,8 +321,14 @@ task 规格仍由平台线决定)。峰值内存(推理时)本次没有测。
 **本次没有处理的相关遗留**
 
 - [`train_lora.py`](../../../app/services/rag/reranker/train_lora.py) 的基座模型仍写死为
-  `ms-marco-MiniLM-L12-v2`。**不要**把按它训出的 adapter 填进 `reranker.adapter_path`:两个模型词表
-  不同(3 万 vs 25 万),加载会失败。这个脚本本身在 `transformers 5.x` 下也无法运行
+  `ms-marco-MiniLM-L12-v2`。**不要**把按它训出的 adapter 填进 `reranker.adapter_path` ——
+  而且**不要指望加载时报错来拦住你**。两个模型词表不同(3 万 vs 25 万),但词表只在
+  embedding 矩阵里,LoRA 不碰它:`train_lora.py` 没设 `target_modules`,PEFT 用默认的
+  `query` / `value`(都是 384×384),外加 384×1 的分类头,这些形状在两个 12 层、hidden
+  384 的模型里完全一样。PEFT 记录 `base_model_name_or_path` 但不校验。所以错配的 adapter
+  很可能**静默加载成功**,服务照常 `ready`,重排却在用对着另一套分词和 embedding 训出的
+  权重。adapter 和基座的对应只能靠人核对。(以上是按两份模型配置和 PEFT 默认值推断的,
+  没有实际加载验证过。)这个脚本本身在 `transformers 5.x` 下也无法运行
   (`from transformers import AdamW` 已被移除),需要单独修
 
 **issue #90 仍未完成的部分**
