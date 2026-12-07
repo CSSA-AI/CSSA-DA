@@ -4,7 +4,11 @@ from typing import Any
 import psycopg2
 
 from app.core.config import settings
-from app.services.readiness import ReadinessCheck, check_readiness
+from app.services.readiness import (
+    ReadinessCheck,
+    check_readiness,
+    probe_connection_kwargs,
+)
 
 
 @dataclass(frozen=True)
@@ -85,7 +89,10 @@ def get_pipeline_metadata_status(
         )
 
     try:
-        with psycopg2.connect(database_url) as connection:
+        with psycopg2.connect(
+            database_url,
+            **probe_connection_kwargs(database_url),
+        ) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
