@@ -6,6 +6,7 @@ import psycopg2
 from psycopg2 import sql
 
 from app.core.config import rag_config, settings
+from app.core.postgres import connection_kwargs
 from app.services.rag.model_registry import (
     ModelRegistryStatus,
     model_registry,
@@ -13,6 +14,35 @@ from app.services.rag.model_registry import (
 
 
 logger = logging.getLogger(__name__)
+
+
+def probe_connection_kwargs(database_url: str) -> dict[str, object]:
+    """Connection limits for the health endpoints (/ready, /status).
+
+    The load balancer gives /ready a fixed time to answer (`timeout` in the
+    health_check block of infra/alb.tf). The probe must fail inside that,
+    so the 503 it builds -- with a reason -- reaches the caller instead of
+    the load balancer cutting the request off and logging nothing useful.
+
+    The statement timeout applies to each statement, not to the probe as a
+    whole, so the worst case is connect + (number of statements x statement
+    timeout). tests/unit/test_readiness.py recomputes that from the real
+    statement count and the real ALB timeout, and fails if it stops fitting.
+
+    `.get` with defaults, like every other read of this block: the lookup runs
+    inside the probe's `try`, where a KeyError from a misspelled key would be
+    reported as "Database is unavailable" on a database that is fine.
+    """
+    pgvector_config = rag_config["pgvector"]
+    return connection_kwargs(
+        database_url,
+        connect_timeout_seconds=pgvector_config.get(
+            "probe_connect_timeout_seconds", 2
+        ),
+        statement_timeout_milliseconds=pgvector_config.get(
+            "probe_statement_timeout_milliseconds", 800
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -64,9 +94,14 @@ def check_readiness(database_url: str | None = None) -> ReadinessCheck:
         )
 
     try:
-        with psycopg2.connect(database_url) as connection:
+        with psycopg2.connect(
+            database_url,
+            **probe_connection_kwargs(database_url),
+        ) as connection:
             with connection.cursor() as cursor:
-                cursor.execute("SELECT 1;")
+                # No separate "SELECT 1" first: this statement already proves
+                # the database answers, and every statement here costs up to
+                # one probe statement timeout against the ALB's deadline.
                 cursor.execute("SELECT to_regclass(%s);", (table_name,))
                 if cursor.fetchone()[0] is None:
                     return ReadinessCheck(

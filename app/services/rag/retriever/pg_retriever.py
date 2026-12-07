@@ -6,6 +6,7 @@ from sentence_transformers import SentenceTransformer
 from typing import List, Optional
 
 from app.core.config import settings, rag_config
+from app.core.postgres import connection_kwargs
 from app.schemas.article import Article
 from app.schemas.search_result import SearchResult
 from app.services.rag.doc_id import derive_doc_id
@@ -24,6 +25,7 @@ class PGVectorRetriever(BaseRetriever):
         pool_min_size: Optional[int] = None,
         pool_max_size: Optional[int] = None,
         connect_timeout: Optional[int] = None,
+        statement_timeout_ms: Optional[int] = None,
     ):
         retriever_config = rag_config["retriever"]
         pgvector_config = rag_config["pgvector"]
@@ -47,6 +49,11 @@ class PGVectorRetriever(BaseRetriever):
         connect_timeout = connect_timeout or pgvector_config.get(
             "connect_timeout_seconds", 5
         )
+        statement_timeout_ms = (
+            statement_timeout_ms
+            if statement_timeout_ms is not None
+            else pgvector_config.get("statement_timeout_milliseconds", 5000)
+        )
 
         if not database_url:
             raise ValueError("DATABASE_URL is required for PGVectorRetriever")
@@ -58,20 +65,28 @@ class PGVectorRetriever(BaseRetriever):
             )
         if connect_timeout <= 0:
             raise ValueError("connect_timeout must be greater than zero")
+        if statement_timeout_ms <= 0:
+            raise ValueError("statement_timeout_ms must be greater than zero")
         super().__init__(
             model_name=model_name,
             model_revision=model_revision,
         )
 
         self.table_name = table_name
-        # connect_timeout is forwarded to libpq for every connection this
-        # pool opens -- at startup AND when it grows under load -- so neither
-        # path can hang on a DB host that drops packets instead of refusing.
+        # The keywords are forwarded to libpq for every connection this pool
+        # opens -- at startup AND when it grows under load. These connections
+        # also outlive any one request, which is why the keepalive limits in
+        # app/core/postgres.py matter most here: a connection whose network
+        # vanished after it was opened is caught by neither timeout.
         self.pool = ThreadedConnectionPool(
             minconn=pool_min_size,
             maxconn=pool_max_size,
             dsn=database_url,
-            connect_timeout=connect_timeout,
+            **connection_kwargs(
+                database_url,
+                connect_timeout_seconds=connect_timeout,
+                statement_timeout_milliseconds=statement_timeout_ms,
+            ),
         )
         if uses_configured_model:
             self.model = model_registry.get_embedding_model()
