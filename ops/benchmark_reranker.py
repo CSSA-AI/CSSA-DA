@@ -12,8 +12,11 @@ with a run on any other machine.
         --model BAAI/bge-reranker-v2-m3 --revision <sha> --max-length 512
 
 Without --model it benchmarks the reranker configured in rag-config.yaml, i.e.
-the one that ships. Pool size defaults to retriever.top_k, which is how many
-candidates the reranker scores per request in production.
+the one that ships, loaded from MODEL_DIR when set (as inside the API image)
+and from the pinned Hub revision otherwise. With --model, --revision and
+--max-length are required, so every reported number states its conditions.
+Pool size defaults to retriever.top_k, which is how many candidates the
+reranker scores per request in production.
 
 Only real hardware counts. arm64 timings taken under QEMU emulation (for
 example `docker run --platform linux/arm64` on an x86 host) measure the emulator,
@@ -37,10 +40,15 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from app.core.config import rag_config  # noqa: E402
+from app.core.config import rag_config, settings  # noqa: E402
 
 
-DEFAULT_CORPUS = PROJECT_ROOT / "data" / "current" / "wechat_articles_processed.json"
+# data/current/ is the pipeline's working copy and is gitignored, so on a
+# fresh clone only the committed flat file exists. Same records, same schema.
+CORPUS_CANDIDATES = (
+    PROJECT_ROOT / "data" / "current" / "wechat_articles_processed.json",
+    PROJECT_ROOT / "data" / "wechat_articles_processed.json",
+)
 DEPLOYMENT_ARCHITECTURES = ("aarch64", "arm64")
 
 Pair = tuple[str, str]
@@ -150,10 +158,13 @@ def time_requests(model: Any, requests: Sequence[Request], warmup: int) -> list[
 
 
 def load_cross_encoder(model: str, revision: str | None, max_length: int | None, trust_remote_code: bool):
+    """Load the way the API does: a local directory offline, otherwise a pinned Hub revision."""
     from sentence_transformers import CrossEncoder
 
     kwargs: dict[str, Any] = {"device": "cpu", "trust_remote_code": trust_remote_code}
-    if revision:
+    if Path(model).is_dir():
+        kwargs["local_files_only"] = True
+    elif revision:
         kwargs["revision"] = revision
     if max_length:
         kwargs["max_length"] = max_length
@@ -186,16 +197,46 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--requests", type=int, default=30, help="Timed requests per thread setting.")
     parser.add_argument("--warmup", type=int, default=3, help="Untimed requests before timing.")
-    parser.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
+    parser.add_argument(
+        "--corpus",
+        type=Path,
+        default=None,
+        help="Processed WeChat records; defaults to data/current/, then the committed data/ copy.",
+    )
     parser.add_argument("--seed", type=int, default=20260915)
     parser.add_argument("--trust-remote-code", action="store_true")
     args = parser.parse_args(argv)
 
     if args.model is None:
-        args.model = reranker["model_name"]
-        args.revision = args.revision or reranker.get("model_revision")
-    if args.max_length is None:
-        args.max_length = reranker.get("max_length")
+        # The shipped reranker, resolved the way model_registry resolves it:
+        # the copy baked into the image under MODEL_DIR when there is one --
+        # which is the only copy a Fargate task without a route to the Hub can
+        # reach -- otherwise the pinned revision from the Hub.
+        local_path = settings.local_model_path("reranker")
+        if local_path is not None:
+            args.model, args.revision = str(local_path), None
+        else:
+            args.model = reranker["model_name"]
+            args.revision = args.revision or reranker.get("model_revision")
+        if args.max_length is None:
+            args.max_length = reranker.get("max_length")
+    else:
+        # A candidate is measured only under conditions written on the command
+        # line: without a revision the run measures whatever `main` points at
+        # that day, and the configured max_length is the shipped model's
+        # choice, not the candidate's (an 8192-token model cut to 256 is a
+        # different model).
+        if not args.revision:
+            parser.error("--model needs --revision, or the run is not reproducible")
+        if args.max_length is None:
+            parser.error("--model needs --max-length; the configured value belongs to the shipped model")
+    if args.corpus is None:
+        args.corpus = next((path for path in CORPUS_CANDIDATES if path.exists()), None)
+        if args.corpus is None:
+            tried = " or ".join(str(path) for path in CORPUS_CANDIDATES)
+            parser.error(f"no corpus at {tried}; pass --corpus")
+    elif not args.corpus.exists():
+        parser.error(f"corpus not found: {args.corpus}")
     if args.requests < 1 or args.warmup < 0 or any(t < 1 for t in args.threads):
         parser.error("--requests and --threads must be at least 1, --warmup at least 0")
     return args
