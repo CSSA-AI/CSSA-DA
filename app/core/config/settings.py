@@ -1,12 +1,18 @@
 from pathlib import Path
-from typing import Any
 
-import yaml
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.database_url import build_database_url
 
-CONFIG_DIR = Path(__file__).resolve().parent
-RAG_CONFIG_PATH = CONFIG_DIR / "rag-config.yaml"
+# Re-exported so `from app.core.config import rag_config` keeps working. The
+# loader lives outside this package because build-time callers need the YAML
+# without paying for the environment layer -- see app/core/rag_config.py.
+from app.core.rag_config import (  # noqa: F401
+    RAG_CONFIG_PATH,
+    load_yaml_config,
+    rag_config,
+)
 
 
 class Settings(BaseSettings):
@@ -22,6 +28,18 @@ class Settings(BaseSettings):
     CHAT_API_KEY: str | None = None
     WECHAT_API_KEY: str | None = None
     DATABASE_URL: str | None = None
+
+    # Assembled into DATABASE_URL when that is not set, which is how the
+    # deployed container is configured: RDS keeps the credentials in Secrets
+    # Manager as separate fields, and ECS can inject a field of a secret but
+    # cannot concatenate one. Locally DATABASE_URL is set directly and these
+    # stay empty.
+    DB_HOST: str | None = None
+    DB_PORT: int = 5432
+    DB_NAME: str | None = None
+    DB_USER: str | None = None
+    DB_PASSWORD: str | None = None
+
     MODEL_DIR: Path | None = None
     LOG_LEVEL: str = "INFO"
     ALLOWED_ORIGINS: str = "http://localhost:3000,http://localhost:5173"
@@ -50,6 +68,29 @@ class Settings(BaseSettings):
     GIT_SHA: str | None = None
     CORPUS_SHA256: str | None = None
 
+    @model_validator(mode="after")
+    def _assemble_database_url(self) -> "Settings":
+        """Fill DATABASE_URL in from its parts when it was not given directly.
+
+        An explicit DATABASE_URL always wins, so nothing about local or test
+        configuration changes. Everything downstream keeps reading
+        `settings.DATABASE_URL` and never learns where it came from.
+
+        The rule itself lives in `app.core.database_url`, because Alembic needs
+        the same one and does not go through `Settings` -- see the note there.
+        """
+        if self.DATABASE_URL:
+            return self
+
+        self.DATABASE_URL = build_database_url(
+            host=self.DB_HOST,
+            port=self.DB_PORT,
+            name=self.DB_NAME,
+            user=self.DB_USER,
+            password=self.DB_PASSWORD,
+        )
+        return self
+
     @property
     def allowed_origins_list(self) -> list[str]:
         return [
@@ -69,13 +110,4 @@ class Settings(BaseSettings):
         return model_path
 
 
-def load_yaml_config(path: Path = RAG_CONFIG_PATH) -> dict[str, Any]:
-    if not path.exists():
-        raise FileNotFoundError(f"Config file not found: {path}")
-
-    with path.open("r", encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
-
-
 settings = Settings()
-rag_config = load_yaml_config()
