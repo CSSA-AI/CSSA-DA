@@ -145,6 +145,7 @@ def test_describe_hardware_flags_only_arm64_as_the_deployment_architecture(monke
 def test_main_defaults_to_the_configured_reranker(tmp_path, monkeypatch):
     corpus = tmp_path / "corpus.json"
     corpus.write_text(json.dumps(make_records(40), ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(benchmark_reranker.settings, "MODEL_DIR", None)
     monkeypatch.setitem(
         benchmark_reranker.rag_config,
         "reranker",
@@ -163,3 +164,89 @@ def test_main_defaults_to_the_configured_reranker(tmp_path, monkeypatch):
     )
 
     assert loaded == {"name": "configured/reranker", "revision": "pinned-sha", "max_length": 512}
+
+
+# --- conditions a run cannot leave implicit -------------------------------------
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        # Unpinned: measures whatever `main` points at that day.
+        (["--max-length", "512"], "--model needs --revision"),
+        # Would silently inherit the shipped model's 256.
+        (["--revision", "abc123"], "--model needs --max-length"),
+    ],
+)
+def test_a_candidate_model_must_state_its_revision_and_length(tmp_path, capsys, extra, message):
+    corpus = tmp_path / "corpus.json"
+    corpus.write_text("[]", encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        benchmark_reranker.parse_args(
+            ["--corpus", str(corpus), "--threads", "2", "--model", "BAAI/bge-reranker-v2-m3", *extra]
+        )
+
+    assert message in capsys.readouterr().err
+
+
+def test_the_shipped_reranker_is_read_from_model_dir_like_the_api(tmp_path, monkeypatch):
+    # Inside the image there is no route to the Hub; /models is the copy.
+    (tmp_path / "reranker").mkdir()
+    corpus = tmp_path / "corpus.json"
+    corpus.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(benchmark_reranker.settings, "MODEL_DIR", tmp_path)
+    monkeypatch.setitem(
+        benchmark_reranker.rag_config,
+        "reranker",
+        {"model_name": "configured/reranker", "model_revision": "pinned-sha", "max_length": 256},
+    )
+
+    args = benchmark_reranker.parse_args(["--corpus", str(corpus), "--threads", "2"])
+
+    assert args.model == str((tmp_path / "reranker").resolve())
+    assert args.revision is None
+    assert args.max_length == 256
+
+
+def test_load_cross_encoder_loads_a_local_directory_offline(tmp_path, monkeypatch):
+    import sentence_transformers
+
+    calls = []
+    monkeypatch.setattr(
+        sentence_transformers,
+        "CrossEncoder",
+        lambda model, **kwargs: calls.append((model, kwargs)) or FakeModel(),
+    )
+
+    benchmark_reranker.load_cross_encoder(str(tmp_path), "ignored-sha", 256, False)
+    benchmark_reranker.load_cross_encoder("example/reranker", "abc123", 256, False)
+
+    assert calls == [
+        (str(tmp_path), {"device": "cpu", "trust_remote_code": False, "local_files_only": True, "max_length": 256}),
+        ("example/reranker", {"device": "cpu", "trust_remote_code": False, "revision": "abc123", "max_length": 256}),
+    ]
+
+
+def test_the_default_corpus_falls_back_to_the_committed_copy(tmp_path, monkeypatch):
+    # data/current/ is gitignored; a fresh clone only has data/.
+    committed = tmp_path / "committed.json"
+    committed.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(
+        benchmark_reranker, "CORPUS_CANDIDATES", (tmp_path / "current" / "missing.json", committed)
+    )
+    monkeypatch.setattr(benchmark_reranker.settings, "MODEL_DIR", None)
+
+    args = benchmark_reranker.parse_args(["--threads", "2"])
+
+    assert args.corpus == committed
+
+
+def test_a_missing_corpus_is_a_clear_error_not_a_traceback(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(benchmark_reranker, "CORPUS_CANDIDATES", (tmp_path / "a.json", tmp_path / "b.json"))
+    monkeypatch.setattr(benchmark_reranker.settings, "MODEL_DIR", None)
+
+    with pytest.raises(SystemExit):
+        benchmark_reranker.parse_args(["--threads", "2"])
+
+    assert "pass --corpus" in capsys.readouterr().err
