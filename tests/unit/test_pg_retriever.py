@@ -4,6 +4,7 @@ import numpy as np
 from psycopg2 import OperationalError
 from psycopg2.pool import PoolError
 
+from app.core.postgres import connection_kwargs
 from app.schemas.article import Article
 from app.schemas.search_result import SearchResult
 from app.services.rag.doc_id import derive_doc_id
@@ -78,8 +79,11 @@ class TestPGVectorRetrieverUnit(unittest.TestCase):
             minconn=1,
             maxconn=5,
             dsn="postgresql://test:test@localhost:5432/testdb",
-            connect_timeout=5,
-            options="-c statement_timeout=5000",
+            **connection_kwargs(
+                "postgresql://test:test@localhost:5432/testdb",
+                connect_timeout_seconds=5,
+                statement_timeout_milliseconds=5000,
+            ),
         )
         self.assertIs(retriever.model, self.shared_embedding_model)
         self.mock_get_embedding_model.assert_called_once_with()

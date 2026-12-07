@@ -41,6 +41,7 @@ from psycopg2.extras import Json
 
 from app.core.config import rag_config, settings
 from app.core.logging import get_request_id
+from app.core.postgres import connection_kwargs
 from app.schemas.search_result import SearchResult
 
 
@@ -159,12 +160,14 @@ def record_chat_interaction(
         pgvector_config = rag_config["pgvector"]
         connection = psycopg2.connect(
             database_url,
-            connect_timeout=pgvector_config.get(
-                "connect_timeout_seconds", 5
-            ),
-            options=(
-                "-c statement_timeout="
-                f"{pgvector_config.get('statement_timeout_milliseconds', 5000)}"
+            **connection_kwargs(
+                database_url,
+                connect_timeout_seconds=pgvector_config.get(
+                    "connect_timeout_seconds", 5
+                ),
+                statement_timeout_milliseconds=pgvector_config.get(
+                    "statement_timeout_milliseconds", 5000
+                ),
             ),
         )
         # psycopg2's `with conn:` ends the transaction but does NOT close the

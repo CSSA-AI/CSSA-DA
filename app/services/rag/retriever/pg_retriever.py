@@ -6,6 +6,7 @@ from sentence_transformers import SentenceTransformer
 from typing import List, Optional
 
 from app.core.config import settings, rag_config
+from app.core.postgres import connection_kwargs
 from app.schemas.article import Article
 from app.schemas.search_result import SearchResult
 from app.services.rag.doc_id import derive_doc_id
@@ -72,15 +73,20 @@ class PGVectorRetriever(BaseRetriever):
         )
 
         self.table_name = table_name
-        # connect_timeout is forwarded to libpq for every connection this
-        # pool opens -- at startup AND when it grows under load -- so neither
-        # path can hang on a DB host that drops packets instead of refusing.
+        # The keywords are forwarded to libpq for every connection this pool
+        # opens -- at startup AND when it grows under load. These connections
+        # also outlive any one request, which is why the keepalive limits in
+        # app/core/postgres.py matter most here: a connection whose network
+        # vanished after it was opened is caught by neither timeout.
         self.pool = ThreadedConnectionPool(
             minconn=pool_min_size,
             maxconn=pool_max_size,
             dsn=database_url,
-            connect_timeout=connect_timeout,
-            options=f"-c statement_timeout={statement_timeout_ms}",
+            **connection_kwargs(
+                database_url,
+                connect_timeout_seconds=connect_timeout,
+                statement_timeout_milliseconds=statement_timeout_ms,
+            ),
         )
         if uses_configured_model:
             self.model = model_registry.get_embedding_model()

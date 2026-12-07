@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from app.services import system_status
+from app.services import readiness, system_status
 from app.services.rag.model_registry import ModelRegistryStatus
 
 
@@ -96,14 +96,10 @@ def test_pipeline_metadata_passes_probe_timeouts_to_postgres(monkeypatch):
 
     system_status.get_pipeline_metadata_status("postgresql://test")
 
-    pgvector_config = system_status.rag_config["pgvector"]
-    assert connect_arguments == {
-        "connect_timeout": pgvector_config["probe_connect_timeout_seconds"],
-        "options": (
-            "-c statement_timeout="
-            f"{pgvector_config['probe_statement_timeout_milliseconds']}"
-        ),
-    }
+    # /status is a health endpoint too, so it shares the probe's budget.
+    assert connect_arguments == readiness.probe_connection_kwargs(
+        "postgresql://test"
+    )
 
 
 def test_system_status_keeps_rag_readiness_separate_from_pipeline(

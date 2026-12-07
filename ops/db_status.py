@@ -13,6 +13,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.core.config import rag_config, settings
+from app.core.postgres import connection_kwargs
 
 
 @dataclass(frozen=True)
@@ -71,13 +72,24 @@ def get_knowledge_base_status(
             reason="DATABASE_URL is not configured",
         )
 
+    # Whatever the queries below establish before one of them fails is still
+    # true afterwards. Reporting table_exists=False from the error path, after
+    # to_regclass has already found the table, would send the operator looking
+    # for a dropped table when the real problem is somewhere else.
+    table_exists = False
     try:
+        # Connect timeout only. This is an operator's tool with no request
+        # deadline to honour: its whole-table COUNT and GROUP BY are expected
+        # to be slow on a large table, and someone running it *because* the
+        # database is slow needs the answer, not a cancellation. The operator
+        # can still interrupt it; a host that drops packets is still bounded.
         with psycopg2.connect(
             database_url,
-            connect_timeout=pgvector_config["connect_timeout_seconds"],
-            options=(
-                "-c statement_timeout="
-                f"{pgvector_config['statement_timeout_milliseconds']}"
+            **connection_kwargs(
+                database_url,
+                connect_timeout_seconds=pgvector_config.get(
+                    "connect_timeout_seconds", 5
+                ),
             ),
         ) as connection:
             with connection.cursor() as cursor:
@@ -144,7 +156,7 @@ def get_knowledge_base_status(
         return KnowledgeBaseStatus(
             database="unavailable",
             table=table_name,
-            table_exists=False,
+            table_exists=table_exists,
             total_rows=0,
             active_embedding_model=active_model,
             active_embedding_revision=active_revision,

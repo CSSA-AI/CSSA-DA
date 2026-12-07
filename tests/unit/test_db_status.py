@@ -113,7 +113,9 @@ def test_status_reports_unavailable_database(monkeypatch):
     assert status.reason == "connection refused"
 
 
-def test_status_passes_configured_timeouts_to_postgres(monkeypatch):
+def test_status_bounds_the_connect_but_not_the_queries(monkeypatch):
+    # An operator runs this tool when the database is slow; a statement
+    # timeout would cancel exactly the queries they are waiting on.
     cursor = FakeCursor([None])
     connect_arguments = {}
 
@@ -126,10 +128,37 @@ def test_status_passes_configured_timeouts_to_postgres(monkeypatch):
     db_status.get_knowledge_base_status("postgresql://test")
 
     pgvector_config = db_status.rag_config["pgvector"]
-    assert connect_arguments == {
-        "connect_timeout": pgvector_config["connect_timeout_seconds"],
-        "options": (
-            "-c statement_timeout="
-            f"{pgvector_config['statement_timeout_milliseconds']}"
-        ),
-    }
+    assert connect_arguments["connect_timeout"] == (
+        pgvector_config["connect_timeout_seconds"]
+    )
+    assert "options" not in connect_arguments
+
+
+class SlowAfterTableCheckCursor(FakeCursor):
+    """Finds the table, then fails the first query that scans it."""
+
+    def execute(self, query, params=None):
+        super().execute(query, params)
+        if len(self.executed) == 2:
+            raise RuntimeError(
+                "canceling statement due to statement timeout"
+            )
+
+
+def test_a_failure_after_the_table_check_still_reports_the_table(
+    monkeypatch,
+):
+    cursor = SlowAfterTableCheckCursor(["knowledge_base"])
+    monkeypatch.setattr(
+        db_status.psycopg2,
+        "connect",
+        lambda database_url, **kwargs: FakeConnection(cursor),
+    )
+
+    status = db_status.get_knowledge_base_status("postgresql://test")
+
+    # to_regclass found the table before the scan failed; saying otherwise
+    # sends the operator looking for a dropped table.
+    assert status.table_exists is True
+    assert status.is_ok is False
+    assert "statement timeout" in status.reason
